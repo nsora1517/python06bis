@@ -1,0 +1,85 @@
+import abc
+from typing import Any
+
+
+class ProcessorError(Exception):
+    """このデータプロセッサ由来のエラーの基底。"""
+
+
+class InvalidDataError(ProcessorError):
+    """ingest が受け付けられないデータを渡された。"""
+
+
+class NoDataError(ProcessorError):
+    """取り出せるデータがない。"""
+
+
+class DataProcessor(abc.ABC):
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self._queue: list[tuple[int, str]] = []
+        self._counter: int = 0
+
+    @abc.abstractmethod
+    def validate(self, data: Any) -> bool:
+        ...
+
+    @abc.abstractmethod
+    def ingest(self, data: Any) -> None:
+        ...
+
+    def output(self) -> tuple[int, str]:
+        if not self._queue:
+            raise NoDataError(f"{self._name} has no data to output")
+        return self._queue.pop(0)
+
+    def _store(self, string: str) -> None:
+        self._queue.append((self._counter, string))
+        self._counter += 1
+
+
+class NumericProcessor(DataProcessor):
+
+    def _is_numeric(self, value: Any) -> bool:
+        if isinstance(value, bool):
+            return False
+        return isinstance(value, (int, float))
+
+    def validate(self, data: Any) -> bool:
+        if self._is_numeric(data):
+            return True
+        if isinstance(data, list):
+            return all(self._is_numeric(x) for x in data)
+        return False
+
+    def ingest(self, data: int | float | list[int | float]) -> None:
+        if self.validate(data) is False:
+            raise InvalidDataError("Improper numeric data")
+        items = data if isinstance(data, list) else [data]
+        for x in items:
+            self._store(str(x))
+
+
+class TextProcessor(DataProcessor):
+
+    def _is_text(self, value: Any) -> bool:
+        return isinstance(value, str)
+
+    def validate(self, data: Any) -> bool:
+        if self._is_text(data):
+            return True
+        if isinstance(data, list):
+            return all(self._is_text(x) for x in data)
+        return False
+
+    def ingest(self, data: str | list[str]) -> None:
+        if self.validate(data) is False:
+            raise InvalidDataError("Improper text data")
+        items = data if isinstance(data, list) else [data]
+        for x in items:
+            self._store(str(x))
+
+
+class LogProcessor(DataProcessor):
+    """"""

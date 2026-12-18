@@ -1,0 +1,30 @@
+# --- Python キャッシュ・生成物 ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# --- 型チェッカ / リンタのキャッシュ ---
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.pytype/
+.ruff_cache/
+.pytest_cache/
+.tox/
+.coverage
+.coverage.*
+htmlcov/
+
+# --- 仮想環境 ---
+.venv/
+venv/
+env/
+ENV/
+
+# --- エディタ / OS の生成物 ---
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db

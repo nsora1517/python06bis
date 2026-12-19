@@ -113,8 +113,11 @@ class DataStream:
 
     def process_stream(self, stream: list[Any]) -> None:
         for e in stream:
-            if any(p.validate(e) for p in self._processors):
-                
+            hit = next((p for p in self._processors if p.validate(e)), None)
+            if hit is None:
+                print(f"DataStream error - Can't process element in stream: {e}")
+            else:
+                hit.ingest(e)
 
 
 if __name__ == "__main__":

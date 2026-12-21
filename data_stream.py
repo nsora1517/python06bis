@@ -119,6 +119,16 @@ class DataStream:
             else:
                 hit.ingest(e)
 
+    def name(self) -> str:
+        return self._name
+
+    def total_processed(self) -> int:
+        return self._counter
+
+    def remaining
+    def print_processor(self) -> None:
+
+
 
 if __name__ == "__main__":
-    print("=== Code Nexus - Data Processor ===\n")
+    print("=== Code Nexus - Data Stream ===\n")

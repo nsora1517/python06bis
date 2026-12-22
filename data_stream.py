@@ -140,29 +140,43 @@ class DataStream:
                       f" remaining {p.remaining()} on processor")
 
 
-if __name__ == "__main__":
+def main() -> None:
     print("=== Code Nexus - Data Stream ===\n")
 
     st = DataStream()
     print("Initialize Data Stream...")
     st.print_processors_stats()
 
-    pro = NumericProcessor("Numeric Processor")
+    num = NumericProcessor("Numeric Processor")
     print("\nRegistering Numeric Processor\n")
-    st.register_processor(pro)
+    st.register_processor(num)
     batch = ['Hello world', [3.14, -1, 2.71],
              [{'log_level': 'WARNING',
                'log_message': 'Telnet access! Use ssh instead'},
-             {'log_level': 'INFO', 'log_message': 'User wil is connected'}],
+              {'log_level': 'INFO', 'log_message': 'User wil is connected'}],
              42, ['Hi', 'five']]
     print(f"Send first batch of data on stream: {batch}")
     st.process_stream(batch)
     st.print_processors_stats()
 
-    pro = TextProcessor()
+    tex = TextProcessor("Text Processor")
+    log = LogProcessor("Log Processor")
     print("\nRegistering other data processors")
     print("Send the same batch again")
-    print("== DataStream statistics ==")
-    st.register_processor(pro)
+    st.register_processor(tex)
+    st.register_processor(log)
     st.process_stream(batch)
     st.print_processors_stats()
+
+    print("\nConsume some elements from the data processors: "
+          "Numeric 3, Text 2, Log 1")
+    for _ in range(3):
+        num.output()
+    for _ in range(2):
+        tex.output()
+    log.output()
+    st.print_processors_stats()
+
+
+if __name__ == "__main__":
+    main()

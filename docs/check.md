@@ -1,4 +1,4 @@
-# Ex0 / Ex1 振り返り — 大事だったこと / 学んでほしかったこと / 学んだこと
+# Ex0 / Ex1 / Ex2 振り返り — 大事だったこと / 学んでほしかったこと / 学んだこと
 
 技術的な「どう動くか」は [memo.md](memo.md) に。こちらは「何を学ぶ課題だったか」の整理。
 
@@ -379,3 +379,218 @@ Protocol  構造による型付け。メソッドが合えばよい、継承不�
 
 プラグインは「後から誰でも足せる」ことが要件なので Protocol が向く。
 CSV と JSON のエクスポータを、特定の import なしで手書きする。
+
+---
+
+# Ex2 振り返り
+
+## 11. Ex2 の狙い
+
+パイプラインの**出力側**を、プラグインシステムとして作る演習。
+Ex0・Ex1 のクラスは**一切変更せず**、追加だけで実現できた。
+
+新しく学ぶのは `Protocol`(構造的型付け)。Ex0 の ABC と対になる概念。
+
+```
+ABC       名前による型付け。class X(Base) と継承を宣言する必要がある
+Protocol  構造による型付け。メソッドの形が合えばよい、継承不要
+```
+
+`CsvExportPlugin` は `ExportPlugin` を**継承していない**のに `output_pipeline` に渡せる。
+これが「ダックタイピングによってエクスポート互換となる」の実装。
+
+### ダックタイピングとの関係
+
+3つは別の概念:
+
+| | 何を見るか | いつ判定するか |
+|---|---|---|
+| 名前的型付け(ABC) | 継承の宣言 | 静的 + 実行時 |
+| 構造的型付け(Protocol) | メソッドの形 | **静的**(mypy) |
+| ダックタイピング | 何も見ない。呼んでみる | **実行時**(失敗して初めて分かる) |
+
+Protocol は**ダックタイピングを型チェッカで検査できるようにしたもの**。
+実行時の振る舞いは同じ(継承不要)だが、間違いが実行前に分かる。
+
+実装途中、`process_output` がまだ無い段階で mypy がこう言った:
+
+```
+error: Argument 2 to "output_pipeline" has incompatible type "CsvExportPlugin";
+       expected "ExportPlugin"
+```
+
+`process_output` を書いた瞬間にこのエラーが消えた。継承は一度も書いていない。
+**これが Protocol が機能している証拠**で、評価でそのまま見せられる。
+
+## 12. Ex2 で大事だった判断
+
+### 責任の分割
+```
+output_pipeline   取り出す係    各プロセッサから nb 個ずつ output()
+process_output    形にする係    受け取ったリストを CSV / JSON の形で print
+```
+
+`DataStream` が直接 CSV を print していたら、JSON 対応のたびに `DataStream` を書き換えることになる。
+`process_output` という約束を挟むことで、`DataStream` は「誰かに渡す」だけで済む。
+
+Ex1 の入力側と同じ構造:
+
+```
+Ex1  入力側: どのプロセッサが処理するか  → validate に聞く
+Ex2  出力側: どの形式で出力するか        → process_output に任せる
+```
+
+どちらも `DataStream` が具体的な実装を知らない。
+
+### 同じ入力、違う使い方
+```python
+CSV   print(",".join(v for _, v in data))                              # rank を捨てる
+JSON  print('{' + ", ".join(f'"item_{k}": "{v}"' for k, v in data) + '}')  # rank を使う
+```
+
+同じ `list[tuple[int, str]]` を受け取って、**使う部分が違う**のがプラグインの個性。
+
+### `nb` 個「まで」
+```
+Numeric  残4 → nb=3 → 3個   残1
+Log      残2 → nb=3 → 2個   残0   ← 足りない。エラーにしない
+```
+
+`range(nb)` が上限を決め、`break` が在庫切れを見る。両方あって「nb 個まで」になる。
+`remaining()` で事前確認する方式を選んだ(例外は「想定外」に使うもの、という整理)。
+
+### JSON のキーが Ex0 の設計を検証した
+```
+{"item_3": "42", "item_4": "21", ...}
+```
+
+CSV で rank 0〜2 を消費した後、JSON が `item_3` から始まる。
+**番号が巻き戻っていない** = `_counter` と `len(_queue)` を分けた Ex0 の判断が正しかった。
+もし `len(_queue)` から番号を計算していたら `item_0` から始まってしまう。
+
+## 13. Ex2 で踏んだ罠
+
+### `join` の向き
+```python
+data.join(",")      # AttributeError: 'list' object has no attribute 'join'
+",".join(data)      # 正しい向き
+```
+`join` は**文字列**のメソッド。「区切り文字を使ってこれらを繋ぐ」という語順。
+日本語の「リストをカンマで繋ぐ」とは主語が逆になる。
+
+さらに `join` は文字列の集まりしか受け取らない:
+```python
+",".join(data)                   # TypeError: expected str instance, tuple found
+",".join(v for _, v in data)     # 値を取り出してから渡す
+```
+
+### join は区切りを「間」にだけ入れる
+```python
+for d in data: print(d[1], end=''); print(',', end='')   # 3.14,-1,2.71,  ← 末尾に余る
+",".join(d[1] for d in data)                             # 3.14,-1,2.71   ← 正しい
+```
+要素1個なら区切りなし、0個なら空文字列と、境界条件も正しく処理する。
+手で `if` を書いて「最後だけカンマを付けない」ロジックを作る必要はない。
+
+### print は引数の間にスペースを入れる
+```python
+print('{', body, '}')      # { "item_3": "42" }   ← スペースが入る
+print('{' + body + '}')    # {"item_3": "42"}     ← 密着させたいなら連結
+```
+
+### f-string の入れ子は 3.10 では同じクォートを使えない
+```python
+f'{", ".join(f'"item_{k}": "{v}"' for k, v in data)}'
+#            ^ ここで外側が終わったと解釈される
+→ SyntaxError: f-string: unmatched '('
+```
+Python 3.12 以降は可能(PEP 701)だが、この環境は 3.10。
+
+### 外側の f-string はそもそも不要
+```python
+', '.join([...])     # すでに文字列を返す
+f'{上記}'            # 包んでも同じもの。意味がない
+```
+**f-string が中身1つの `{...}` だけでできている場合、それは何もしていない。**
+外側を外せば入れ子が消え、クォートの衝突も起きない。
+f-string が要るのは「変数を文字列に埋め込むとき」だけ。
+
+### 裸の波カッコは set になる(Ex1 と同じ罠の再発)
+```python
+print('{' + {", ".join(...)} + '}')
+#           ^              ^  f-string の外なので集合リテラル
+→ TypeError: can only concatenate str (not "set") to str
+```
+`f'{...}'` を外すときは **f・クォート・波カッコの3つ**を消す。
+波カッコだけ消し残すと、今度は集合として解釈される。
+
+見分け方:
+```
+'{'      クォートの中  → 出力される文字。残す
+{ ... }  クォートの外  → 集合リテラル。削除
+```
+
+### インデントが処理の意味そのもの
+```
+plugin.process_output(taken) の位置:
+    外側ループの中(12桁)  → プロセッサごとに1回   ← 正しい
+    外側ループの外( 8桁)  → 全体で1回だけ
+    内側ループの中(16桁)  → 1個取るたびに1回
+```
+字下げを変えると「繰り返す範囲」が変わる。mypy は `Success` と言う
+(Python はループ変数がループ後も残るので、構文としては正しい)。
+**論理だけが違うケースは型チェッカでは捕まらない。**
+
+### プラグインは引数を取らない
+```python
+CsvExportPlugin("Csv Export Plugin")   # TypeError: takes no arguments
+CsvExportPlugin()                      # __init__ を定義していないので引数なし
+```
+`NumericProcessor("Numeric Processor")` のように名前を渡すのはプロセッサ側の仕様。
+
+### 自分で作ったメソッドを使う
+`main` の中で `process_output` を直接ループで呼ぼうとしたが、それは `output_pipeline` の仕事。
+```python
+st.output_pipeline(3, CsvExportPlugin())    # これ1行で済む
+```
+`main` の役目は「どのプラグインで何個出すか」を指示するだけ。
+
+### テストシナリオは順序がすべて
+統計を5回出す必要があり、`process_stream` と `print_processors_stats` の**順番**で数字が変わる。
+```python
+print_processors_stats(); process_stream(batch2)   # 流す前の数字が出る
+process_stream(batch2); print_processors_stats()   # 正しい
+```
+新しい呼び出しを足したとき、**古い方を消し忘れて統計が2ブロック出た**ミスもした。
+期待出力との diff が唯一の確実な検証手段。
+
+### Ex1 と空行の位置が違う
+```
+Ex1:  Initialize Data Stream...
+      == DataStream statistics ==      ← 直前に空行なし
+Ex2:  Initialize Data Stream...
+                                       ← 空行あり
+      == DataStream statistics ==
+```
+前の演習からコピーすると全部ずれる。期待出力を毎回確認する。
+
+## 14. Ex3 への引き継ぎ
+
+Ex0〜Ex2(基礎編)完了。ここまでで扱った概念:
+
+```
+抽象基底クラス(ABC)     DataProcessor
+メソッドオーバーライド     validate / ingest
+サブタイプ・ポリモーフィズム  DataStream の振り分け
+構造的型付け(Protocol)  ExportPlugin
+コンポジション             DataStream がプロセッサを持つ
+```
+
+Ex3 以降は**パッケージ構成**になる(subject に明記)。
+`__init__.py` と「パッケージが何を公開するか」の理解が前提。
+
+Ex3 は抽象ファクトリ + ケイパビリティ:
+- 誰がオブジェクトを作るか(ファクトリ)
+- 能力をどう後付けするか(多重継承。`super()` が初めて必要になる)
+
+`super()` を使う場面は memo.md の「継承したメソッドは self で呼ぶ」を参照。

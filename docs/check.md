@@ -1,4 +1,4 @@
-# Ex0 振り返り — 大事だったこと / 学んでほしかったこと / 学んだこと
+# Ex0 / Ex1 振り返り — 大事だったこと / 学んでほしかったこと / 学んだこと
 
 技術的な「どう動くか」は [memo.md](memo.md) に。こちらは「何を学ぶ課題だったか」の整理。
 
@@ -187,3 +187,195 @@ class DataStream:
 
 Ex3 以降はパッケージ構成になるので、`__init__.py` と「パッケージが何を公開するか」の
 理解が前提になる(subject に明記あり)。
+
+---
+
+# Ex1 振り返り
+
+## 6. Ex1 の狙い
+
+Ex0 で作った3つのプロセッサを、**1つのワークフローに統合**する演習。
+新しく書くのは `DataStream` クラスだけで、**Ex0 のプロセッサは1行も変更しなかった**。
+これ自体が Ex0 の設計が正しかったことの証明になっている。
+
+実際、着手前に subject の期待値を検算したところ、Ex0 のクラスのまま3段階すべて一致した:
+
+```
+1巡目(Numeric のみ)  total 4, remaining 4     期待 4/4   ✓
+2巡目(3つとも)       8/8, 3/3, 2/2            期待 同じ  ✓
+消費後               8/5, 3/1, 2/1            期待 同じ  ✓
+```
+
+## 7. Ex1 で大事だった判断
+
+### DataStream は何も継承しない
+`DataProcessor` を継承してはいけない。is-a / has-a の区別:
+
+```
+NumericProcessor は DataProcessor である   → is-a  → 継承
+DataStream は プロセッサを持っている        → has-a → コンポジション
+```
+
+`DataStream` は「データプロセッサの一種」ではなく、**集めて使う側**。立場が逆。
+また実装が1つしかないので ABC にする理由もない(抽象化は複数実装を差し替えるための道具)。
+
+ただし `DataProcessor` を**型注釈で名指しはする**:
+
+```python
+def register_processor(self, proc: DataProcessor) -> None:
+```
+
+継承する(自分がその一種になる)のと、型に使う(相手にその資格を要求する)のは別。
+この型注釈があるから、中身が何であれ `validate` / `ingest` を持つと信頼できる。
+
+### 統計アクセサをどこに置くか
+`DataStream` が各プロセッサの `total` と `remaining` を必要とするが、
+`_counter` / `_queue` はアンダースコア付き。選択肢は2つだった:
+
+| 方法 | 評価 |
+|---|---|
+| `proc._counter` を直接読む | 他クラスから private を触る。評価で突かれやすい |
+| `DataProcessor` にアクセサを足す | カプセル化が保たれる。**こちらを選んだ** |
+
+subject が「演習0のコードを使い、改良する」と書いているので、基底にメソッドを足すのは想定内。
+`name()` / `total_processed()` / `remaining()` を `output` や `_store` と同じ層に置いた。
+
+**最初これを `DataStream` の中に書いてしまい、mypy が6件のエラーで教えてくれた:**
+
+```
+error: "DataStream" has no attribute "_name"
+error: "DataStream" has no attribute "_counter"
+error: "DataStream" has no attribute "_queue"
+```
+
+属性は定義したクラスのものであって、別クラスからは見えない。置き場所を間違えると即座に分かる。
+
+### 登録という仕組みの意味
+同じ batch を2回流して結果が変わることが、`register_processor` の存在価値を示している。
+
+```
+Numeric だけ登録        → 'Hello world' はエラー
+Numeric + Text を登録   → Text が処理する
+```
+
+`__init__` で3つを直接生成してしまうと、`DataStream` が具体クラス名を知ることになり、
+新しいプロセッサ型を足すたびに `DataStream` の書き換えが必要になる。
+外から登録する形にすれば `DataStream` は永久に変更不要。
+
+## 8. Ex1 で踏んだ罠
+
+### メソッドにはレシーバが要る
+```python
+output()        # NameError: name 'output' is not defined
+num.output()    # OK
+```
+`output` はグローバル関数ではなくメソッド。しかも**レシーバが「どのキューを触るか」を決めている**。
+`num.output()` は `num._queue` から、`tex.output()` は `tex._queue` から取り出す。
+ドットの前を省略すると、どのプロセッサか決まらない。
+
+### `{}` は f-string の外では set / dict
+```python
+print({f()})         # {None}  ← セットができる
+print(f"{f()}")      # None    ← f-string なら埋め込み
+f"... {}"            # SyntaxError: f-string: empty expression not allowed
+```
+`{}` を空にして後から埋めるのは `.format()` の記法。f-string は波カッコに式が必要。
+
+### `-> None` のメソッドは print で包まない
+```python
+st.print_processors_stats()          # 2行だけ          ✓
+print(st.print_processors_stats())   # 2行 + None       ✗
+```
+中で print するメソッドは、呼ぶだけでよい。戻り値型が使い方のヒントになる。
+
+```
+-> None  → そのまま呼ぶ(中で何かする)
+-> str   → print か f-string で表示する
+```
+
+### 隣接する文字列リテラルは空白なしで連結される
+```python
+print("DataStream error -"
+      f"Can't process element in stream: {e}")
+→ "DataStream error -Can't process..."     ← 継ぎ目にスペースが入らない
+```
+79文字制限で行を折ったときに起きる。**どちらかの断片の端にスペースを置く**(末尾が安全)。
+目視では気づきにくいので `diff` で検出する。
+
+### 変数の型は初回代入で確定する
+```python
+pro = NumericProcessor("Numeric Processor")
+pro = TextProcessor("Text Processor")
+→ error: Incompatible types in assignment
+  (expression has type "TextProcessor", variable has type "NumericProcessor")
+```
+mypy は最初の代入で `pro: NumericProcessor` と推論する。別の型を入れられない。
+そもそも後で個別に `output()` を呼ぶため、3つとも別変数にする必要があった。
+
+### 型注釈は def 実行時に評価される
+```python
+class Stream:
+    def register(self, proc: Processor) -> None:   # ← ここで Processor を解決しようとする
+        pass
+class Processor:
+    pass
+→ NameError: name 'Processor' is not defined
+```
+`DataStream` を `DataProcessor` より前に置くと起きる。**使われる側が上、使う側が下**。
+メソッドの*中身*は呼ばれた時に解決されるので順序は関係ない。注釈だけが前倒しで評価される。
+
+### 構文エラーは他の全チェックを封じる
+```
+E999 IndentationError → flake8 の他の指摘も mypy も全部止まる
+```
+書きかけでも構文だけは通る状態を保つ(`...` を置く)ほうが、作業効率が良い。
+
+### 固定文字列をどこに書くかで是非が変わる
+```
+クラスのメソッドの中   → NG。どんな入力にも使える必要がある
+テストシナリオの中     → OK。特定の値を実演するのが役目
+```
+`print_processors_stats` の中に `"Numeric Processor: total 4 items..."` と書いたのは**バグ**。
+`batch = ['Hello world', ...]` や `"Numeric 3, Text 2, Log 1"` は**正しい**。
+ただし同じ数字を2箇所(メッセージとループ回数)に独立して書くとズレるリスクがある。
+
+## 9. Ex1 の考察課題への答え
+
+> ポリモーフィズムはどのようにして、`DataStream` が具体的な実装を知らないまま
+> ストリーム内の異なるデータ型を扱えるようにしているのか? この設計アプローチの利点は何か?
+
+```python
+def process_stream(self, stream: list[Any]) -> None:
+    for e in stream:
+        hit = next((p for p in self._processors if p.validate(e)), None)
+        if hit is None:
+            print(f"DataStream error - Can't process element in stream: {e}")
+        else:
+            hit.ingest(e)
+```
+
+`DataStream` に `isinstance` は1つも無い。「`validate` に聞く」だけで振り分けが成立している。
+型を見分ける知識は各プロセッサ側にあり、`DataStream` は `DataProcessor` という**約束**しか知らない。
+
+利点:
+- **拡張性** … `ImageProcessor` を追加しても `DataStream` は1文字も変更不要
+- **責任の局在** … 「何を受け付けるか」の判断が各プロセッサに閉じている
+- **順序による優先度** … 登録順がそのまま優先順位になる(リストが順序を保つため)
+
+## 10. Ex2 への引き継ぎ
+
+Ex1 までで用意済みのもの:
+
+- `output()` が返す `tuple[int, str]` → `ExportPlugin.process_output(data: list[tuple[int, str]])` の引数型と一致
+- `DataStream` が全プロセッサを保持 → `output_pipeline(nb, plugin)` で全部から nb 個消費できる
+- `print_processors_stats` → Ex2 の期待出力でもそのまま使われる
+
+Ex2 で新しく学ぶのは **`Protocol`(構造的型付け)**:
+
+```
+ABC       名前による型付け。継承を宣言する必要がある
+Protocol  構造による型付け。メソッドが合えばよい、継承不要
+```
+
+プラグインは「後から誰でも足せる」ことが要件なので Protocol が向く。
+CSV と JSON のエクスポータを、特定の import なしで手書きする。
